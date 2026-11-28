@@ -15,7 +15,8 @@ Live service: <https://greenops-api-latest.onrender.com> (forecast) and
 | `02_drift_heatwave.png` | Same panel with the heatwave scenario induced: T2M jumps to 8.27, other inputs unchanged | 1 Drift |
 | `03_evidently_report.png` | Independent Evidently report for the heatwave scenario | 1 Drift |
 | `04_drift_ci.png` | Drift workflow in GitHub Actions, run by hand with the heatwave scenario; PSI tables in the run summary | 1 Drift |
-| `05_grafana.png` | Local Grafana "GreenOps live" dashboard (Prometheus metrics) | 1 Drift, 3 Dashboard |
+| `05_grafana.png` | Local Grafana "GreenOps live" dashboard (Prometheus metrics): traffic, p95 latency, errors, fallbacks, versions served (v2, v2, v1), drift status and PSI per input | 1 Drift, 3 Dashboard |
+| `05b_grafana_alert.png` | Grafana alert rule "Drift ALERT" firing (PSI above 0.25) | 1 Drift |
 | `06_registry_status.png` | Registry: sunlight and hub wind v2 champion with v1 previous; calm day v1 champion, v2 failed the gates | 2 Versioning |
 | `07_promotion_blocked.png` | Gate check of the v2 candidate (21 checks pass, calm day G2 fails) and the registry refusing the promotion | 2 Versioning, 4 Governance |
 | `08_release_review.png` | Release review: v1 against v2 on the same days, Jan to Sep 2026; 2 promoted, 1 refused | 2 Versioning |
@@ -28,7 +29,9 @@ Live service: <https://greenops-api-latest.onrender.com> (forecast) and
 | `13_ci_main_run.png` | CI on `main`: all five jobs green, including `publish-image` and `Deploy to Render` | 4 Governance |
 | `14_ci_pr_run.png` | CI on a push to `phase3`: checks run, `publish-image` and deploy skipped | 4 Governance |
 
-`05_grafana.png` is added once taken; the dashboard itself is defined in `monitoring/`.
+`05_grafana.png` and `05b_grafana_alert.png` come from the local stack (`docker compose up`, then
+`python monitoring/traffic.py` and the four drift scenarios); the dashboard and the alert rule are
+defined in `monitoring/`.
 
 ## Numbers
 
