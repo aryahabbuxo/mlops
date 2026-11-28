@@ -21,9 +21,9 @@ whoever wrote it, so a single mistake cannot slip through unnoticed.
 
 | Policy | Enforced by | Evidence |
 |---|---|---|
-| Every change reaches `main` through a pull request | GitHub branch protection on `main` | Settings > Branches screenshot |
-| A pull request merges only when `lint-and-test`, `model-gates` and `docker-smoke` pass | Required status checks | Pull request page, Actions run |
-| No approval from another account is required; admins may bypass the rules only for an emergency fix, and the bypass shows on the pull request | Branch protection (0 approvals, admins not enforced) | Settings > Branches |
+| Every change reaches `main` through a pull request | GitHub branch protection on `main` | `docs/evidence/phase3/12a_branch_protection.png` |
+| A pull request merges only when `lint-and-test`, `model-gates` and `docker-smoke` pass | Required status checks | `12b_branch_status_checks.png`, `13_ci_main_run.png`, `14_ci_pr_run.png` |
+| No approval from another account is required; admins may bypass the rules only for an emergency fix, and the bypass shows on the pull request | Branch protection (0 approvals, admins not enforced) | `12a_branch_protection.png` |
 | No force pushes, `main` cannot be deleted | Branch protection | Settings > Branches |
 | Model and pipeline files have named owners | `.github/CODEOWNERS` | The file |
 | Every pull request answers a checklist (tests, gates, no data or secrets, reason for a model change) | `.github/pull_request_template.md` | Any pull request |

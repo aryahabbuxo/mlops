@@ -271,6 +271,8 @@ reason for a model change. The policy itself is in [docs/governance.md](docs/gov
 | [docs/model_risk.md](docs/model_risk.md) | Risk register with controls and evidence |
 | [docs/decisions.md](docs/decisions.md) | The decisions and why |
 | [docs/governance.md](docs/governance.md) | Who may change what, and how a change is approved |
+| [docs/evidence/phase3/](docs/evidence/phase3/README.md) | Phase 3 screenshots and every reported number with its source |
+| [docs/demo_script.md](docs/demo_script.md) | Phase 3 demo: timings, live moments, backups, likely questions |
 | [RESULTS.md](RESULTS.md) | Generated result tables |
 | [HANDOFF.md](HANDOFF.md) | Project context and open items from Phase 1 |
 
