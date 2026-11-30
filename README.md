@@ -145,6 +145,7 @@ python -m solarwind.devices.gates check --serve serve_v2 --champion serve
 python -m solarwind.monitoring.compare --champion serve --challenger serve_v2   # same days
 python -m solarwind.devices.registry register --serve serve_v2 --reason "<why>"
 python -m solarwind.devices.registry promote --task sunlight --reason "<why>" --approved-by "<role>"
+python -m solarwind.devices.registry promote --auto --reason "<why>"   # no approver: runs the same checks
 python -m solarwind.devices.registry materialize --out serve_release --base serve
 python -m solarwind.devices.registry export --out results/registry/history.json
 ```

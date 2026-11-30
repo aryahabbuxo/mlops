@@ -10,6 +10,7 @@ Commands (from the repo root, after `dvc repro train_device_models` has written 
     python -m solarwind.devices.registry register [--serve serve] [--reason "..."]
     python -m solarwind.devices.registry status
     python -m solarwind.devices.registry promote --task sunlight --reason "..." --approved-by "..."
+    python -m solarwind.devices.registry promote --auto --reason "..."   # no approver needed
     python -m solarwind.devices.registry rollback [--task sunlight] [--reason "..."]
     python -m solarwind.devices.registry materialize --out serve
     python -m solarwind.devices.registry export --out results/registry/history.json
@@ -47,6 +48,7 @@ TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 EXPERIMENT = "greenops-registry"
 CHAMPION, CHALLENGER, PREVIOUS = "champion", "challenger", "previous"
 COMPARISON_FILE = Path("results/monitoring/champion_vs_challenger.json")
+AUTO_PROMOTER = "auto (gates + same-window)"
 HISTORY_FILE = Path("results/registry/history.json")
 RUN_GATES = True  # register() runs the quality gates; promote() then requires gates=passed
 
@@ -234,6 +236,64 @@ def _check_comparison(task: str, cand, champ, path: Path) -> str:
 
 
 # ---------- promote / rollback ----------
+def _pending(client: MlflowClient, task: str, version: int | None):
+    """(champion, candidate) for a task that has something to promote, else why it does not."""
+    name = model_name(task)
+    champ = _alias_version(client, name, CHAMPION)
+    cand = client.get_model_version(name, str(version)) if version else _alias_version(
+        client, name, CHALLENGER
+    )  # fmt: skip
+    if cand is None:
+        return "no challenger to promote"
+    if champ is not None and champ.version == cand.version:
+        return f"version {cand.version} is already the champion"
+    return champ, cand
+
+
+def _promote_task(
+    client: MlflowClient,
+    task: str,
+    champ,
+    cand,
+    *,
+    force: bool,
+    reason: str | None,
+    approved_by: str | None,
+    comparison: Path | str | None,
+) -> dict:
+    """Run the checks for one candidate and move the aliases. Raises RegistryError when blocked."""
+    name = model_name(task)
+    verdict = "forced"
+    if champ is not None and not force:
+        if RUN_GATES and cand.tags.get("gates") != "passed":
+            state = cand.tags.get("gates") or "not run (run `register` first)"
+            why = cand.tags.get("gates_detail", "")
+            raise RegistryError(f"{task}: BLOCKED. quality gates {state}. {why}".rstrip(". "))
+        ok, text = check_regression(task, _metrics(cand), _metrics(champ))
+        if not ok:
+            raise RegistryError(f"{task}: BLOCKED. {text}")
+        verdict = f"passed: gates G1-G7 and {text}"
+        if comparison is not None:
+            verdict += f"; {_check_comparison(task, cand, champ, Path(comparison))}"
+    if champ is not None:
+        client.set_registered_model_alias(name, PREVIOUS, champ.version)
+    client.set_registered_model_alias(name, CHAMPION, cand.version)
+    stamp = {"promoted_at": _now(), "promotion": verdict[:900]}
+    stamp.update({"promoted_reason": reason} if reason else {})
+    stamp.update({"promoted_by": approved_by} if approved_by else {})
+    for key, value in stamp.items():
+        client.set_model_version_tag(name, cand.version, key, value)
+    if _alias_version(client, name, CHALLENGER) is not None and (
+        _alias_version(client, name, CHALLENGER).version == cand.version
+    ):
+        client.delete_registered_model_alias(name, CHALLENGER)
+    return {
+        "champion": int(cand.version),
+        "previous": champ and int(champ.version),
+        "gate": verdict,
+    }
+
+
 def promote(
     task: str | None = None,
     version: int | None = None,
@@ -251,50 +311,53 @@ def promote(
     client = _client()
     out = {}
     for t in [task] if task else list(bundle.TASKS):
-        name = model_name(t)
-        champ = _alias_version(client, name, CHAMPION)
-        cand = (
-            client.get_model_version(name, str(version))
-            if version
-            else _alias_version(client, name, CHALLENGER)
-        )
-        if cand is None:
+        pending = _pending(client, t, version)
+        if isinstance(pending, str):
             if task:
-                raise RegistryError(f"{t}: no challenger to promote")
+                raise RegistryError(f"{t}: {pending}")
             continue
-        if champ is not None and champ.version == cand.version:
-            if task:
-                raise RegistryError(f"{t}: version {cand.version} is already the champion")
-            continue
-        verdict = "forced"
-        if champ is not None and not force:
-            if RUN_GATES and cand.tags.get("gates") != "passed":
-                state = cand.tags.get("gates") or "not run (run `register` first)"
-                why = cand.tags.get("gates_detail", "")
-                raise RegistryError(f"{t}: BLOCKED. quality gates {state}. {why}".rstrip(". "))
-            ok, text = check_regression(t, _metrics(cand), _metrics(champ))
-            if not ok:
-                raise RegistryError(f"{t}: BLOCKED. {text}")
-            verdict = f"passed: gates G1-G7 and {text}"
-            if comparison is not None:
-                verdict += f"; {_check_comparison(t, cand, champ, Path(comparison))}"
-        if champ is not None:
-            client.set_registered_model_alias(name, PREVIOUS, champ.version)
-        client.set_registered_model_alias(name, CHAMPION, cand.version)
-        stamp = {"promoted_at": _now(), "promotion": verdict[:900]}
-        stamp.update({"promoted_reason": reason} if reason else {})
-        stamp.update({"promoted_by": approved_by} if approved_by else {})
-        for key, value in stamp.items():
-            client.set_model_version_tag(name, cand.version, key, value)
-        if _alias_version(client, name, CHALLENGER) is not None and (
-            _alias_version(client, name, CHALLENGER).version == cand.version
-        ):
-            client.delete_registered_model_alias(name, CHALLENGER)
-        out[t] = {"champion": int(cand.version), "previous": champ and int(champ.version),
-                  "gate": verdict}  # fmt: skip
+        champ, cand = pending
+        out[t] = _promote_task(
+            client, t, champ, cand, force=force, reason=reason,
+            approved_by=approved_by, comparison=comparison,
+        )  # fmt: skip
     if not out and not task:
         raise RegistryError("nothing to promote: no challenger differs from the champion")
     return out
+
+
+def promote_auto(
+    task: str | None = None, version: int | None = None, *, reason: str
+) -> tuple[dict[str, dict], dict[str, str]]:
+    """Promote when every check passes, with no human approver. Never forces, never rolls back.
+
+    Always uses the same-window comparison (COMPARISON_FILE). Each task is decided on its own: a
+    refused task stays on its champion and the others are still promoted. Returns
+    (promoted, refused), where refused maps task to the reason it was blocked.
+    """
+    client = _client()
+    promoted: dict[str, dict] = {}
+    refused: dict[str, str] = {}
+    for t in [task] if task else list(bundle.TASKS):
+        pending = _pending(client, t, version)
+        if isinstance(pending, str):
+            if task:
+                raise RegistryError(f"{t}: {pending}")
+            continue
+        champ, cand = pending
+        if champ is None:
+            refused[t] = f"{t}: BLOCKED. no champion to compare against"
+            continue
+        try:
+            promoted[t] = _promote_task(
+                client, t, champ, cand, force=False, reason=reason,
+                approved_by=AUTO_PROMOTER, comparison=COMPARISON_FILE,
+            )  # fmt: skip
+        except RegistryError as err:
+            refused[t] = str(err)
+    if not promoted and not refused and not task:
+        raise RegistryError("nothing to promote: no challenger differs from the champion")
+    return promoted, refused
 
 
 def rollback(task: str | None = None, reason: str | None = None) -> dict[str, dict]:
@@ -490,8 +553,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--task", choices=bundle.TASKS)
     p.add_argument("--version", type=int)
     p.add_argument("--force", action="store_true")
+    p.add_argument(
+        "--auto", action="store_true",
+        help="promote only when every check passes; the approver is recorded as automatic",
+    )  # fmt: skip
     p.add_argument("--reason", required=True, help="why it is promoted (stored as a tag)")
-    p.add_argument("--approved-by", required=True, help="who approved it (stored as a tag)")
+    p.add_argument(
+        "--approved-by", help="who approved it (stored as a tag); required unless --auto"
+    )
     p.add_argument("--comparison", default=str(COMPARISON_FILE), help="same-window comparison")
     p = sub.add_parser("rollback", help="champion -> previous champion")
     p.add_argument("--task", choices=bundle.TASKS)
@@ -512,7 +581,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{task:<9} v{r['version']} {state} -> {r['role']}{gate}")
         elif args.cmd == "status":
             _print_status(status())
+        elif args.cmd == "promote" and args.auto:
+            if args.force:
+                raise RegistryError("--auto cannot be combined with --force")
+            if args.approved_by:
+                raise RegistryError("--auto sets the approver itself; drop --approved-by")
+            promoted, refused = promote_auto(args.task, args.version, reason=args.reason)
+            for task, r in promoted.items():
+                print(f"{task:<9} champion v{r['champion']} (was v{r['previous']})")
+                print(f"          gate {r['gate']}")
+            for message in refused.values():
+                print(f"REFUSED   {message}")
+            if refused:
+                return 1
         elif args.cmd == "promote":
+            if not args.approved_by:
+                raise RegistryError("--approved-by is required unless --auto")
             done = promote(
                 args.task, args.version, force=args.force, reason=args.reason,
                 approved_by=args.approved_by, comparison=args.comparison,

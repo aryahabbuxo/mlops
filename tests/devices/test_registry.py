@@ -1,5 +1,6 @@
 """Registry: register, challenger/champion aliases, regression gate, rollback, materialize."""
 
+import inspect
 import json
 from datetime import date
 from pathlib import Path
@@ -375,3 +376,109 @@ def test_a_version_promoted_again_after_a_rollback_shows_the_promotion():
     assert (row["reason"], row["approved_by"]) == ("rollback drill", None)
 
     assert registry._history_row("sunlight", {"gates": "passed"})["date"] is None
+
+
+# ---------- --auto: promotion when every check passes, no human approver ----------
+@pytest.fixture
+def auto(reg, monkeypatch, tmp_path):
+    monkeypatch.setattr(registry, "RUN_GATES", True)
+    monkeypatch.setattr(registry, "COMPARISON_FILE", tmp_path / "comparison.json")
+    return reg
+
+
+def _gate(reg, task: str, version: int, state: str = "passed") -> None:
+    reg._client().set_model_version_tag(reg.model_name(task), str(version), "gates", state)
+
+
+def test_auto_promotes_when_gates_and_same_window_pass(auto, make_bundle, tmp_path):
+    a, b = make_bundle("au1", "hgb", 0.5), make_bundle("au2", "ridge", 0.45)
+    auto.register(a)
+    auto.register(b)
+    _gate(auto, "sunlight", 2)
+    _comparison(tmp_path, b, a)
+    promoted, refused = auto.promote_auto("sunlight", reason="better on 2026")
+    assert refused == {}
+    assert promoted["sunlight"]["champion"] == 2
+    assert "same-window" in promoted["sunlight"]["gate"]
+    v2 = {v["version"]: v for v in auto.status()["sunlight"]}[2]
+    assert v2["promoted_by"] == registry.AUTO_PROMOTER
+    assert v2["promoted_reason"] == "better on 2026"
+    assert _by_task(auto.status())["sunlight"] == {1: ["previous"], 2: ["champion"]}
+
+
+def test_auto_refuses_when_gates_fail(auto, make_bundle, tmp_path):
+    a, b = make_bundle("au3", "hgb", 0.5), make_bundle("au4", "ridge", 0.45)
+    auto.register(a)
+    auto.register(b)
+    _gate(auto, "sunlight", 2, "failed")
+    _comparison(tmp_path, b, a)
+    promoted, refused = auto.promote_auto("sunlight", reason="r")
+    assert promoted == {}
+    assert "quality gates failed" in refused["sunlight"]
+    assert _by_task(auto.status())["sunlight"] == {1: ["champion"], 2: ["challenger"]}
+
+
+def test_auto_refuses_when_not_better_on_the_same_days(auto, make_bundle, tmp_path):
+    a, b = make_bundle("au5", "hgb", 0.5), make_bundle("au6", "ridge", 0.45)
+    auto.register(a)
+    auto.register(b)
+    _gate(auto, "sunlight", 2)
+    _comparison(tmp_path, b, a, eligible=False)
+    promoted, refused = auto.promote_auto("sunlight", reason="r")
+    assert promoted == {}
+    assert "not better on the same days" in refused["sunlight"]
+    assert _by_task(auto.status())["sunlight"] == {1: ["champion"], 2: ["challenger"]}
+
+
+def test_auto_without_a_task_promotes_what_passes_and_refuses_the_rest(
+    auto, make_bundle, tmp_path, capsys
+):
+    a = make_bundle("au7", "hgb", 0.5)
+    b = make_bundle("au8", "ridge", 0.45, low_algo="hgb_clf")
+    auto.register(a)
+    auto.register(b)
+    _gate(auto, "sunlight", 2)
+    _gate(auto, "lowwind", 2)
+    _comparison(tmp_path, b, a, task="sunlight")  # no comparison row for lowwind
+    assert registry.main(["promote", "--auto", "--reason", "r"]) == 1
+    out = capsys.readouterr().out
+    assert "sunlight  champion v2" in out
+    assert "REFUSED   lowwind: BLOCKED" in out
+    assert _by_task(auto.status())["sunlight"] == {1: ["previous"], 2: ["champion"]}
+    assert _by_task(auto.status())["lowwind"] == {1: ["champion"], 2: ["challenger"]}
+
+
+def test_auto_with_force_is_refused(auto, make_bundle, tmp_path, capsys):
+    a, b = make_bundle("au9", "hgb", 0.5), make_bundle("au10", "ridge", 0.45)
+    auto.register(a)
+    auto.register(b)
+    _gate(auto, "sunlight", 2)
+    _comparison(tmp_path, b, a)
+    assert registry.main(["promote", "--auto", "--force", "--reason", "r"]) == 1
+    assert "--auto cannot be combined with --force" in capsys.readouterr().out
+    assert _by_task(auto.status())["sunlight"] == {1: ["champion"], 2: ["challenger"]}
+    assert "force" not in inspect.signature(registry.promote_auto).parameters
+
+
+def test_auto_with_approved_by_is_refused(auto, make_bundle, tmp_path, capsys):
+    a, b = make_bundle("au11", "hgb", 0.5), make_bundle("au12", "ridge", 0.45)
+    auto.register(a)
+    auto.register(b)
+    _gate(auto, "sunlight", 2)
+    _comparison(tmp_path, b, a)
+    who = ["--approved-by", "model owner"]
+    assert registry.main(["promote", "--auto", *who, "--reason", "r"]) == 1
+    assert "--auto sets the approver itself" in capsys.readouterr().out
+    assert _by_task(auto.status())["sunlight"] == {1: ["champion"], 2: ["challenger"]}
+
+
+def test_human_promote_still_requires_an_approver(auto, make_bundle, capsys):
+    auto.register(make_bundle("au13", "hgb", 0.5))
+    assert registry.main(["promote", "--task", "sunlight", "--reason", "r"]) == 1
+    assert "--approved-by is required unless --auto" in capsys.readouterr().out
+
+
+def test_rollback_has_no_auto_flag():
+    with pytest.raises(SystemExit) as exit_info:
+        registry.main(["rollback", "--auto"])
+    assert exit_info.value.code == 2
