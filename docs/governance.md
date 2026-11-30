@@ -38,11 +38,16 @@ A model version may serve users only if all of these hold:
 1. It passes the seven quality gates (G1 to G7, decision D11), measured from the model itself.
 2. On the same recent days, which neither version was chosen on, it is **better** than the current
    champion (`monitoring/compare.py`; a candidate that is only "within tolerance" is not enough).
-3. Its promotion records a reason and an approver as registry tags, with a timestamp.
-4. Promotion is a human command. The retraining loop can register a candidate; it never promotes.
+3. Its promotion records a reason and an approver as registry tags, with a timestamp. With
+   `promote --auto` the approver is recorded as `auto (gates + same-window)`.
+4. Promotion needs no human approval once every check above passes (`promote --auto`). A candidate
+   that fails any check is refused and the champion stays. Nothing calls `--auto` on a schedule yet:
+   the retraining loop registers candidates, and a person or job runs the promote. Rollback stays a
+   manual command with a reason; `--auto` never rolls back.
 5. Each task is released on its own: a better model ships without waiting for the others, and a worse
    one is refused while its champion stays in service (D19).
-6. `--force` is never used. A blocked candidate is fixed and registered again, or refused.
+6. `--force` is never used, and `--auto` refuses it. A blocked candidate is fixed and registered
+   again, or refused.
 
 The previous champion is kept with the alias `previous`, so `registry rollback` restores it in one
 command; the rollback records its reason.
